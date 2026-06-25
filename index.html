@@ -1,0 +1,959 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>飞行棋</title>
+<style>
+* { margin: 0; padding: 0; box-sizing: border-box; }
+body {
+  font-family: 'Microsoft YaHei', 'PingFang SC', sans-serif;
+  background: linear-gradient(135deg, #1a2a3a 0%, #2c3e50 100%);
+  display: flex; justify-content: center; align-items: center;
+  min-height: 100vh; color: #333;
+}
+#game-container { display: flex; gap: 24px; padding: 20px; }
+canvas {
+  border-radius: 12px;
+  box-shadow: 0 8px 32px rgba(0,0,0,0.4);
+  cursor: pointer;
+}
+#panel {
+  width: 260px; background: #fff; border-radius: 12px;
+  padding: 20px; box-shadow: 0 8px 32px rgba(0,0,0,0.3);
+  display: flex; flex-direction: column; gap: 14px;
+}
+h1 { font-size: 22px; text-align: center; }
+#turn-info {
+  text-align: center; padding: 10px; border-radius: 8px;
+  font-weight: bold; font-size: 16px; color: #fff;
+  transition: background 0.3s;
+}
+#dice-area { text-align: center; }
+#dice-display {
+  font-size: 56px; font-weight: bold; line-height: 1.2;
+  margin: 8px 0; user-select: none;
+}
+#roll-btn, #new-btn {
+  width: 100%; padding: 12px; font-size: 16px; border: none;
+  border-radius: 8px; cursor: pointer; font-weight: bold;
+  transition: all 0.2s;
+}
+#roll-btn { background: #3498db; color: #fff; }
+#roll-btn:hover:not(:disabled) { background: #2980b9; transform: translateY(-1px); }
+#roll-btn:disabled { background: #bdc3c7; cursor: not-allowed; }
+#new-btn { background: #7f8c8d; color: #fff; margin-top: auto; }
+#new-btn:hover { background: #636e72; }
+#message {
+  text-align: center; font-size: 14px; color: #555;
+  min-height: 36px; line-height: 1.4;
+}
+#progress { display: flex; flex-direction: column; gap: 6px; }
+.prog-row {
+  display: flex; align-items: center; gap: 8px;
+  font-size: 13px; padding: 4px 8px; border-radius: 6px;
+}
+.prog-row.active { background: #f0f0f0; font-weight: bold; }
+.prog-dot {
+  width: 14px; height: 14px; border-radius: 50%; flex-shrink: 0;
+}
+.prog-bar {
+  flex: 1; height: 8px; background: #eee; border-radius: 4px; overflow: hidden;
+}
+.prog-fill { height: 100%; border-radius: 4px; transition: width 0.3s; }
+#log-area {
+  flex: 1; overflow-y: auto; max-height: 180px;
+  font-size: 12px; color: #888; border-top: 1px solid #eee; padding-top: 8px;
+}
+#log-area div { padding: 2px 0; border-bottom: 1px solid #f5f5f5; }
+</style>
+</head>
+<body>
+<div id="game-container">
+  <canvas id="board"></canvas>
+  <div id="panel">
+    <h1>✈️ 飞行棋</h1>
+    <div id="turn-info">当前：红方</div>
+    <div id="dice-area">
+      <div id="dice-display">🎲</div>
+      <button id="roll-btn">掷骰子</button>
+    </div>
+    <div id="message">点击「掷骰子」开始游戏</div>
+    <div id="progress"></div>
+    <div id="log-area"></div>
+    <button id="new-btn">🔄 新游戏</button>
+  </div>
+</div>
+
+<script>
+// ===========================
+// 常量与配置
+// ===========================
+const CELL = 50;
+const GRID = 15;
+const SIZE = GRID * CELL;
+
+const COLORS = {
+  red:    { main: '#e74c3c', light: '#fadbd8', dark: '#c0392b', name: '红方' },
+  green:  { main: '#27ae60', light: '#d5f5e3', dark: '#1e8449', name: '绿方' },
+  blue:   { main: '#2980b9', light: '#d4e6f1', dark: '#1a5276', name: '蓝方' },
+  yellow: { main: '#f39c12', light: '#fef5d4', dark: '#d68910', name: '黄方' }
+};
+
+const PLAYER_ORDER = ['red', 'green', 'blue', 'yellow'];
+const HUMAN_PLAYER = 'red';
+
+// 主赛道 52 格 [row, col]
+const TRACK = [
+  [14,6],[13,6],[12,6],[11,6],[10,6],[9,6],       // 0-5   红方区域上行
+  [8,5],[8,4],[8,3],[8,2],[8,1],[8,0],             // 6-11  左行
+  [7,0],                                            // 12    左端转角
+  [6,0],[6,1],[6,2],[6,3],[6,4],[6,5],             // 13-18 绿方区域右行
+  [5,6],[4,6],[3,6],[2,6],[1,6],[0,6],             // 19-24 上行
+  [0,7],                                            // 25    上端转角
+  [0,8],[1,8],[2,8],[3,8],[4,8],[5,8],             // 26-31 蓝方区域下行
+  [6,9],[6,10],[6,11],[6,12],[6,13],[6,14],        // 32-37 右行
+  [7,14],                                           // 38    右端转角
+  [8,14],[8,13],[8,12],[8,11],[8,10],[8,9],        // 39-44 黄方区域左行
+  [9,8],[10,8],[11,8],[12,8],[13,8],[14,8],        // 45-50 下行
+  [14,7]                                            // 51    下端转角
+];
+
+// 终点跑道（各6格）
+const HOME = {
+  red:    [[13,7],[12,7],[11,7],[10,7],[9,7],[8,7]],
+  green:  [[7,1],[7,2],[7,3],[7,4],[7,5],[7,6]],
+  blue:   [[1,7],[2,7],[3,7],[4,7],[5,7],[6,7]],
+  yellow: [[7,13],[7,12],[7,11],[7,10],[7,9],[7,8]]
+};
+
+// 起飞点（主赛道索引）
+const START_INDEX = { red: 0, green: 13, blue: 26, yellow: 39 };
+
+// 基地位置（各4架飞机）
+const BASES = {
+  red:    [[11,2],[11,3],[12,2],[12,3]],
+  green:  [[2,2],[2,3],[3,2],[3,3]],
+  blue:   [[2,11],[2,12],[3,11],[3,12]],
+  yellow: [[11,11],[11,12],[12,11],[12,12]]
+};
+
+// 安全格（主赛道索引）
+const SAFE = new Set([0, 13, 26, 39]);
+
+// 同色格判定：每位玩家在pathIndex 4,8,12,...,48处有同色格（共12个）
+function isColoredCell(pathIndex) {
+  return pathIndex >= 4 && pathIndex <= 48 && pathIndex % 4 === 0;
+}
+
+// 获取某个绝对赛道格属于哪位玩家的颜色（用于渲染）
+function getCellOwnerColor(trackIdx) {
+  for (const color of PLAYER_ORDER) {
+    const start = START_INDEX[color];
+    const pathIdx = (trackIdx - start + 52) % 52;
+    if (pathIdx >= 4 && pathIdx <= 48 && pathIdx % 4 === 0) return color;
+  }
+  return null;
+}
+
+// 预计算每位玩家完整路径（52主赛道 + 6终点 = 58格）
+const PATHS = {};
+PLAYER_ORDER.forEach(color => {
+  const s = START_INDEX[color];
+  const path = [];
+  for (let i = 0; i < 52; i++) path.push(TRACK[(s + i) % 52]);
+  HOME[color].forEach(h => path.push(h));
+  PATHS[color] = path;
+});
+
+// ===========================
+// 游戏状态
+// ===========================
+let state = {};
+
+function initState() {
+  const planes = {};
+  PLAYER_ORDER.forEach(c => {
+    planes[c] = Array.from({length: 4}, () => ({ pathIndex: -1, status: 'base' }));
+  });
+  state = {
+    planes,
+    currentPlayer: 'red',
+    diceValue: null,
+    consecutiveSixes: 0,
+    phase: 'rolling',
+    availableActions: [],
+    winner: null,
+    logs: []
+  };
+}
+
+// ===========================
+// Canvas 与 DOM
+// ===========================
+const canvas = document.getElementById('board');
+canvas.width = SIZE;
+canvas.height = SIZE;
+const ctx = canvas.getContext('2d');
+
+const rollBtn = document.getElementById('roll-btn');
+const newBtn = document.getElementById('new-btn');
+const diceDisplay = document.getElementById('dice-display');
+const turnInfo = document.getElementById('turn-info');
+const messageEl = document.getElementById('message');
+const progressEl = document.getElementById('progress');
+const logArea = document.getElementById('log-area');
+
+// ===========================
+// 工具函数
+// ===========================
+function toPixel(row, col) {
+  return [col * CELL + CELL / 2, row * CELL + CELL / 2];
+}
+
+function getTrackIndex(color, pathIndex) {
+  if (pathIndex < 0 || pathIndex >= 52) return -1;
+  return (START_INDEX[color] + pathIndex) % 52;
+}
+
+function getPlaneGridPos(color, planeIdx) {
+  const p = state.planes[color][planeIdx];
+  if (p.status === 'base') return BASES[color][planeIdx];
+  if (p.status === 'finished') return null;
+  return PATHS[color][p.pathIndex];
+}
+
+function addLog(msg) {
+  state.logs.unshift(msg);
+  if (state.logs.length > 50) state.logs.length = 50;
+}
+
+function roundRect(x, y, w, h, r) {
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.lineTo(x + w - r, y);
+  ctx.quadraticCurveTo(x + w, y, x + w, y + r);
+  ctx.lineTo(x + w, y + h - r);
+  ctx.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+  ctx.lineTo(x + r, y + h);
+  ctx.quadraticCurveTo(x, y + h, x, y + h - r);
+  ctx.lineTo(x, y + r);
+  ctx.quadraticCurveTo(x, y, x + r, y);
+  ctx.closePath();
+}
+
+// ===========================
+// 渲染：棋盘
+// ===========================
+function drawBoard() {
+  // 整体棋盘背景（浅木色）
+  ctx.fillStyle = '#e8dcc8';
+  ctx.fillRect(0, 0, SIZE, SIZE);
+
+  // 绘制十字形白色区域（赛道底色）
+  ctx.fillStyle = '#fff';
+  // 竖臂
+  ctx.fillRect(6 * CELL, 0, 3 * CELL, SIZE);
+  // 横臂
+  ctx.fillRect(0, 6 * CELL, SIZE, 3 * CELL);
+
+  // 十字臂边框
+  ctx.strokeStyle = '#999';
+  ctx.lineWidth = 2;
+  ctx.strokeRect(6 * CELL, 0, 3 * CELL, SIZE);
+  ctx.strokeRect(0, 6 * CELL, SIZE, 3 * CELL);
+
+  // 基地
+  drawBases();
+
+  // 赛道格子（贴边无间隙）
+  for (let i = 0; i < 52; i++) drawTrackCell(i);
+
+  // 终点跑道
+  PLAYER_ORDER.forEach(c => {
+    for (let i = 0; i < 6; i++) drawHomeCell(c, i);
+  });
+
+  // 赛道网格线（在格子上方画线以分割）
+  drawGridLines();
+
+  // 中心装饰
+  drawCenter();
+}
+
+function drawGridLines() {
+  ctx.strokeStyle = '#bbb';
+  ctx.lineWidth = 1;
+
+  // 竖臂的水平分割线（rows 0-14 在 cols 6-8 区域）
+  for (let r = 0; r <= GRID; r++) {
+    ctx.beginPath();
+    ctx.moveTo(6 * CELL, r * CELL);
+    ctx.lineTo(9 * CELL, r * CELL);
+    ctx.stroke();
+  }
+  // 竖臂的竖直分割线
+  for (let c = 6; c <= 9; c++) {
+    ctx.beginPath();
+    ctx.moveTo(c * CELL, 0);
+    ctx.lineTo(c * CELL, SIZE);
+    ctx.stroke();
+  }
+
+  // 横臂的水平分割线
+  for (let r = 6; r <= 9; r++) {
+    ctx.beginPath();
+    ctx.moveTo(0, r * CELL);
+    ctx.lineTo(SIZE, r * CELL);
+    ctx.stroke();
+  }
+  // 横臂的竖直分割线（cols 0-14 在 rows 6-8 区域）
+  for (let c = 0; c <= GRID; c++) {
+    ctx.beginPath();
+    ctx.moveTo(c * CELL, 6 * CELL);
+    ctx.lineTo(c * CELL, 9 * CELL);
+    ctx.stroke();
+  }
+}
+
+function drawBases() {
+  const baseAreas = {
+    red:    { r: 10, c: 1 },
+    green:  { r: 1,  c: 1 },
+    blue:   { r: 1,  c: 10 },
+    yellow: { r: 10, c: 10 }
+  };
+  PLAYER_ORDER.forEach(color => {
+    const a = baseAreas[color];
+    const x = a.c * CELL, y = a.r * CELL, w = 4 * CELL, h = 4 * CELL;
+
+    // 基地背景
+    ctx.fillStyle = COLORS[color].light;
+    ctx.fillRect(x, y, w, h);
+    ctx.strokeStyle = COLORS[color].main;
+    ctx.lineWidth = 3;
+    ctx.strokeRect(x, y, w, h);
+
+    // 内圈装饰
+    const inset = 15;
+    roundRect(x + inset, y + inset, w - inset*2, h - inset*2, 10);
+    ctx.fillStyle = '#fff';
+    ctx.fill();
+    ctx.strokeStyle = COLORS[color].main;
+    ctx.lineWidth = 2;
+    ctx.stroke();
+
+    // 机位圆圈
+    BASES[color].forEach(([r, c]) => {
+      const [px, py] = toPixel(r, c);
+      ctx.beginPath();
+      ctx.arc(px, py, 17, 0, Math.PI * 2);
+      ctx.fillStyle = COLORS[color].light;
+      ctx.fill();
+      ctx.strokeStyle = COLORS[color].main;
+      ctx.lineWidth = 2.5;
+      ctx.stroke();
+    });
+
+    // 基地标签
+    ctx.fillStyle = COLORS[color].main;
+    ctx.font = 'bold 15px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(COLORS[color].name, x + w/2, y + 10);
+  });
+}
+
+function drawTrackCell(trackIdx) {
+  const [row, col] = TRACK[trackIdx];
+  const x = col * CELL, y = row * CELL;
+
+  // 确定格子颜色
+  let fill = null;
+  let isStart = false;
+
+  // 起飞点
+  PLAYER_ORDER.forEach(c => {
+    if (trackIdx === START_INDEX[c]) {
+      fill = COLORS[c].main;
+      isStart = true;
+    }
+  });
+
+  // 同色格
+  if (!isStart) {
+    const cellOwner = getCellOwnerColor(trackIdx);
+    if (cellOwner) {
+      fill = COLORS[cellOwner].light;
+    }
+  }
+
+  // 填充格子颜色（贴边，无间隙）
+  if (fill) {
+    ctx.fillStyle = fill;
+    ctx.fillRect(x + 1, y + 1, CELL - 2, CELL - 2);
+  }
+
+  // 起飞点文字
+  if (isStart) {
+    const [px, py] = toPixel(row, col);
+    ctx.fillStyle = '#fff';
+    ctx.font = 'bold 14px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('起', px, py);
+  }
+
+  // 同色格小箭头标记
+  if (!isStart) {
+    const cellOwner = getCellOwnerColor(trackIdx);
+    if (cellOwner) {
+      const [px, py] = toPixel(row, col);
+      ctx.fillStyle = COLORS[cellOwner].main;
+      ctx.globalAlpha = 0.6;
+      ctx.font = '9px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText('▲', px, py + 14);
+      ctx.globalAlpha = 1;
+    }
+  }
+}
+
+function drawHomeCell(color, index) {
+  const [row, col] = HOME[color][index];
+  const x = col * CELL, y = row * CELL;
+
+  // 渐变色填充（越靠近终点颜色越深）
+  const alpha = 0.3 + 0.12 * index;
+  ctx.fillStyle = COLORS[color].main;
+  ctx.globalAlpha = alpha;
+  ctx.fillRect(x + 1, y + 1, CELL - 2, CELL - 2);
+  ctx.globalAlpha = 1;
+
+  // 边框加深
+  ctx.strokeStyle = COLORS[color].main;
+  ctx.lineWidth = 1.5;
+  ctx.strokeRect(x + 1, y + 1, CELL - 2, CELL - 2);
+
+  // 文字标记
+  const [px, py] = toPixel(row, col);
+  ctx.fillStyle = index >= 3 ? '#fff' : COLORS[color].dark;
+  ctx.font = 'bold 14px sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(index === 5 ? '终' : (index + 1), px, py);
+}
+
+function drawCenter() {
+  const cx = 7.5 * CELL, cy = 7.5 * CELL, s = 1.5 * CELL;
+
+  // 四色三角
+  const triangles = [
+    { color: 'blue',   pts: [[cx-s,cy-s],[cx+s,cy-s],[cx,cy]] },
+    { color: 'yellow', pts: [[cx+s,cy-s],[cx+s,cy+s],[cx,cy]] },
+    { color: 'red',    pts: [[cx+s,cy+s],[cx-s,cy+s],[cx,cy]] },
+    { color: 'green',  pts: [[cx-s,cy+s],[cx-s,cy-s],[cx,cy]] }
+  ];
+  triangles.forEach(t => {
+    ctx.beginPath();
+    ctx.moveTo(t.pts[0][0], t.pts[0][1]);
+    ctx.lineTo(t.pts[1][0], t.pts[1][1]);
+    ctx.lineTo(t.pts[2][0], t.pts[2][1]);
+    ctx.closePath();
+    ctx.fillStyle = COLORS[t.color].main;
+    ctx.globalAlpha = 0.7;
+    ctx.fill();
+    ctx.globalAlpha = 1;
+  });
+
+  // 中心白圆
+  ctx.beginPath();
+  ctx.arc(cx, cy, 20, 0, Math.PI * 2);
+  ctx.fillStyle = '#fff';
+  ctx.fill();
+  ctx.strokeStyle = '#666';
+  ctx.lineWidth = 2;
+  ctx.stroke();
+
+  // 中心文字
+  ctx.fillStyle = '#333';
+  ctx.font = 'bold 16px sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText('终点', cx, cy);
+}
+
+// ===========================
+// 渲染：飞机
+// ===========================
+function getPlaneOffset(color, planeIdx) {
+  const pos = getPlaneGridPos(color, planeIdx);
+  if (!pos) return [0, 0];
+
+  // 收集同位置的所有飞机
+  const here = [];
+  PLAYER_ORDER.forEach(c => {
+    state.planes[c].forEach((p, i) => {
+      if (p.status === 'base' || p.status === 'finished') return;
+      const pp = getPlaneGridPos(c, i);
+      if (pp && pp[0] === pos[0] && pp[1] === pos[1]) here.push({ c, i });
+    });
+  });
+
+  // 基地里也检查
+  if (state.planes[color][planeIdx].status === 'base') return [0, 0];
+
+  if (here.length <= 1) return [0, 0];
+  const myIdx = here.findIndex(h => h.c === color && h.i === planeIdx);
+  const offsets = [[-10,-10],[10,-10],[-10,10],[10,10]];
+  return offsets[Math.min(myIdx, 3)] || [0, 0];
+}
+
+function drawPlanes() {
+  PLAYER_ORDER.forEach(color => {
+    state.planes[color].forEach((plane, idx) => {
+      if (plane.status === 'finished') return;
+      const pos = getPlaneGridPos(color, idx);
+      if (!pos) return;
+
+      let [px, py] = toPixel(pos[0], pos[1]);
+      const off = getPlaneOffset(color, idx);
+      px += off[0]; py += off[1];
+
+      // 可选飞机高亮
+      const isSelectable = state.phase === 'choosing'
+        && color === state.currentPlayer
+        && state.availableActions.some(a => a.planeIndex === idx);
+
+      if (isSelectable) {
+        const pulse = 0.5 + 0.5 * Math.sin(performance.now() * 0.006);
+        ctx.beginPath();
+        ctx.arc(px, py, 22, 0, Math.PI * 2);
+        ctx.strokeStyle = `rgba(255, 215, 0, ${0.4 + 0.6 * pulse})`;
+        ctx.lineWidth = 3;
+        ctx.stroke();
+
+        ctx.beginPath();
+        ctx.arc(px, py, 22, 0, Math.PI * 2);
+        ctx.fillStyle = `rgba(255, 255, 0, ${0.1 + 0.15 * pulse})`;
+        ctx.fill();
+      }
+
+      // 飞机本体
+      ctx.save();
+      ctx.shadowColor = 'rgba(0,0,0,0.3)';
+      ctx.shadowBlur = 4;
+      ctx.shadowOffsetY = 2;
+      ctx.beginPath();
+      ctx.arc(px, py, 15, 0, Math.PI * 2);
+      ctx.fillStyle = COLORS[color].main;
+      ctx.fill();
+      ctx.restore();
+
+      ctx.beginPath();
+      ctx.arc(px, py, 15, 0, Math.PI * 2);
+      ctx.strokeStyle = COLORS[color].dark;
+      ctx.lineWidth = 2;
+      ctx.stroke();
+
+      // 编号
+      ctx.fillStyle = '#fff';
+      ctx.font = 'bold 13px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(idx + 1, px, py + 1);
+    });
+  });
+}
+
+// ===========================
+// 渲染：UI 更新
+// ===========================
+function updateUI() {
+  const c = state.currentPlayer;
+  turnInfo.textContent = `当前：${COLORS[c].name}`;
+  turnInfo.style.background = COLORS[c].main;
+
+  const isHuman = c === HUMAN_PLAYER;
+  rollBtn.disabled = !(state.phase === 'rolling' && isHuman);
+
+  if (state.phase === 'ended') {
+    messageEl.textContent = `🎉 ${COLORS[state.winner].name} 获胜！`;
+    rollBtn.disabled = true;
+  } else if (state.phase === 'choosing' && isHuman) {
+    messageEl.textContent = '请点击一架高亮的飞机';
+  } else if (state.phase === 'rolling' && isHuman) {
+    messageEl.textContent = '点击「掷骰子」';
+  } else if (!isHuman) {
+    messageEl.textContent = `${COLORS[c].name} 思考中...`;
+  }
+
+  // 进度
+  let progHtml = '';
+  PLAYER_ORDER.forEach(color => {
+    const finished = state.planes[color].filter(p => p.status === 'finished').length;
+    const active = color === state.currentPlayer ? ' active' : '';
+    progHtml += `<div class="prog-row${active}">
+      <span class="prog-dot" style="background:${COLORS[color].main}"></span>
+      <span>${COLORS[color].name}</span>
+      <div class="prog-bar"><div class="prog-fill" style="width:${finished*25}%;background:${COLORS[color].main}"></div></div>
+      <span>${finished}/4</span>
+    </div>`;
+  });
+  progressEl.innerHTML = progHtml;
+
+  // 日志
+  logArea.innerHTML = state.logs.map(l => `<div>${l}</div>`).join('');
+}
+
+// ===========================
+// 主渲染循环
+// ===========================
+function draw() {
+  drawBoard();
+  drawPlanes();
+  updateUI();
+}
+
+function gameLoop() {
+  draw();
+  requestAnimationFrame(gameLoop);
+}
+
+// ===========================
+// 游戏逻辑
+// ===========================
+function rollDiceValue() {
+  return Math.floor(Math.random() * 6) + 1;
+}
+
+function getAvailableActions(color, dice) {
+  const actions = [];
+  state.planes[color].forEach((plane, i) => {
+    if (plane.status === 'base') {
+      actions.push({ type: 'takeoff', planeIndex: i });
+    }
+    if (plane.status === 'active' || plane.status === 'home') {
+      const np = plane.pathIndex + dice;
+      if (np <= 57) {
+        actions.push({ type: 'move', planeIndex: i, newPathIndex: np });
+      }
+    }
+  });
+  return actions;
+}
+
+function executeAction(action) {
+  const color = state.currentPlayer;
+  const plane = state.planes[color][action.planeIndex];
+  const dice = state.diceValue;
+
+  if (action.type === 'takeoff') {
+    plane.status = 'active';
+    plane.pathIndex = 0;
+    addLog(`${COLORS[color].name} ${action.planeIndex+1}号飞机起飞！`);
+    handleCollision(color, action.planeIndex);
+  } else {
+    plane.pathIndex = action.newPathIndex;
+
+    // 同色格连跳逻辑（仅在主赛道上触发）
+    if (plane.pathIndex < 52 && isColoredCell(plane.pathIndex)) {
+      const startJump = plane.pathIndex;
+      while (plane.pathIndex < 52 && isColoredCell(plane.pathIndex)) {
+        const next = plane.pathIndex + 4;
+        if (next > 57) break;
+        plane.pathIndex = next;
+        if (plane.pathIndex >= 52) break; // 进入终点跑道后停止检查
+      }
+      if (plane.pathIndex !== startJump) {
+        const jumped = plane.pathIndex - startJump;
+        addLog(`${COLORS[color].name} ${action.planeIndex+1}号飞机连跳${jumped}格！✈️`);
+      }
+    }
+
+    // 更新状态
+    if (plane.pathIndex >= 52) plane.status = 'home';
+    if (plane.pathIndex === 57) {
+      plane.status = 'finished';
+      addLog(`${COLORS[color].name} ${action.planeIndex+1}号飞机到达终点！🎉`);
+    } else {
+      addLog(`${COLORS[color].name} ${action.planeIndex+1}号飞机前进${dice}步`);
+      handleCollision(color, action.planeIndex);
+    }
+  }
+}
+
+function handleCollision(color, planeIdx) {
+  const plane = state.planes[color][planeIdx];
+  if (plane.status !== 'active') return;
+
+  const trackIdx = getTrackIndex(color, plane.pathIndex);
+
+  // 撞到对方叠机：自己被弹回
+  for (const oc of PLAYER_ORDER) {
+    if (oc === color) continue;
+    const count = state.planes[oc].filter(p =>
+      p.status === 'active' && getTrackIndex(oc, p.pathIndex) === trackIdx
+    ).length;
+    if (count >= 2) {
+      plane.status = 'base';
+      plane.pathIndex = -1;
+      addLog(`${COLORS[color].name} 撞到${COLORS[oc].name}叠机，被弹回基地！`);
+      return;
+    }
+  }
+
+  // 安全格不碰撞
+  if (SAFE.has(trackIdx)) return;
+
+  // 撞回对方单架飞机
+  for (const oc of PLAYER_ORDER) {
+    if (oc === color) continue;
+    state.planes[oc].forEach((op, oi) => {
+      if (op.status === 'active' && getTrackIndex(oc, op.pathIndex) === trackIdx) {
+        op.status = 'base';
+        op.pathIndex = -1;
+        addLog(`${COLORS[color].name} 撞回了${COLORS[oc].name}的${oi+1}号飞机！`);
+      }
+    });
+  }
+}
+
+function checkWin(color) {
+  return state.planes[color].every(p => p.status === 'finished');
+}
+
+// ===========================
+// 回合流程
+// ===========================
+function processDiceRoll(dice) {
+  state.diceValue = dice;
+  const color = state.currentPlayer;
+
+  diceDisplay.textContent = dice;
+  diceDisplay.style.color = COLORS[color].main;
+  addLog(`${COLORS[color].name} 掷出了 ${dice}`);
+
+  // 连续6检测
+  if (dice === 6) {
+    state.consecutiveSixes++;
+    if (state.consecutiveSixes >= 3) {
+      addLog(`${COLORS[color].name} 连续三个6，回合作废！`);
+      state.consecutiveSixes = 0;
+      scheduleNextTurn();
+      return;
+    }
+  } else {
+    state.consecutiveSixes = 0;
+  }
+
+  const actions = getAvailableActions(color, dice);
+
+  if (actions.length === 0) {
+    addLog(`${COLORS[color].name} 无法行动，跳过`);
+    state.consecutiveSixes = 0;
+    scheduleNextTurn();
+    return;
+  }
+
+  if (actions.length === 1) {
+    // 只有一个选择，自动执行
+    executeAction(actions[0]);
+    afterAction();
+    return;
+  }
+
+  // 多个选择
+  state.availableActions = actions;
+  state.phase = 'choosing';
+
+  if (color !== HUMAN_PLAYER) {
+    setTimeout(() => {
+      if (state.phase !== 'choosing') return;
+      const action = aiChooseAction(actions);
+      executeAction(action);
+      afterAction();
+    }, 500);
+  }
+}
+
+function afterAction() {
+  state.availableActions = [];
+  const color = state.currentPlayer;
+
+  if (checkWin(color)) {
+    state.winner = color;
+    state.phase = 'ended';
+    addLog(`🏆 ${COLORS[color].name} 赢得了比赛！`);
+    return;
+  }
+
+  if (state.diceValue === 6) {
+    state.phase = 'rolling';
+    addLog(`${COLORS[color].name} 掷出6，再来一次！`);
+    if (color !== HUMAN_PLAYER) {
+      setTimeout(() => aiTurn(), 700);
+    }
+    return;
+  }
+
+  state.consecutiveSixes = 0;
+  scheduleNextTurn();
+}
+
+function scheduleNextTurn() {
+  setTimeout(() => nextTurn(), 400);
+}
+
+function nextTurn() {
+  const idx = PLAYER_ORDER.indexOf(state.currentPlayer);
+  state.currentPlayer = PLAYER_ORDER[(idx + 1) % 4];
+  state.diceValue = null;
+  state.consecutiveSixes = 0;
+  state.phase = 'rolling';
+  state.availableActions = [];
+
+  diceDisplay.textContent = '🎲';
+  diceDisplay.style.color = '#333';
+
+  if (state.currentPlayer !== HUMAN_PLAYER) {
+    setTimeout(() => aiTurn(), 600);
+  }
+}
+
+function aiTurn() {
+  if (state.phase !== 'rolling' || state.currentPlayer === HUMAN_PLAYER) return;
+  if (state.phase === 'ended') return;
+
+  const dice = rollDiceValue();
+  processDiceRoll(dice);
+}
+
+// ===========================
+// AI 策略
+// ===========================
+function aiChooseAction(actions) {
+  const color = state.currentPlayer;
+  let best = actions[0], bestScore = -Infinity;
+
+  for (const action of actions) {
+    let score = 0;
+    const plane = state.planes[color][action.planeIndex];
+
+    if (action.type === 'takeoff') {
+      const inBase = state.planes[color].filter(p => p.status === 'base').length;
+      score = 15 + inBase * 2;
+    } else {
+      let np = action.newPathIndex;
+
+      // 模拟连跳后的最终位置
+      if (np < 52 && isColoredCell(np)) {
+        while (np < 52 && isColoredCell(np)) {
+          const next = np + 4;
+          if (next > 57) break;
+          np = next;
+          if (np >= 52) break;
+        }
+      }
+
+      // 到达终点 → 最高优先
+      if (np === 57) { score = 200; }
+      // 进入终点跑道 → 高优先
+      else if (np >= 52) { score = 100 + np; }
+      else {
+        const trackIdx = getTrackIndex(color, np);
+        score = np; // 基础分：越接近终点越好
+
+        // 能落在同色格（会触发跳跃） → 大加分
+        if (isColoredCell(action.newPathIndex)) score += 60;
+
+        // 能撞对方 → 加分
+        for (const oc of PLAYER_ORDER) {
+          if (oc === color) continue;
+          const opCount = state.planes[oc].filter(op =>
+            op.status === 'active' && getTrackIndex(oc, op.pathIndex) === trackIdx
+          ).length;
+          if (opCount === 1 && !SAFE.has(trackIdx)) score += 80;
+          if (opCount >= 2) score -= 100; // 避免撞叠机
+        }
+
+        // 落在安全格 → 加分
+        if (SAFE.has(trackIdx)) score += 15;
+
+        // 能与自己队友叠机 → 加分
+        const myCount = state.planes[color].filter((p, i) =>
+          i !== action.planeIndex && p.status === 'active' && getTrackIndex(color, p.pathIndex) === trackIdx
+        ).length;
+        if (myCount >= 1) score += 20;
+      }
+    }
+
+    if (score > bestScore) {
+      bestScore = score;
+      best = action;
+    }
+  }
+
+  return best;
+}
+
+// ===========================
+// 事件处理
+// ===========================
+rollBtn.addEventListener('click', () => {
+  if (state.phase !== 'rolling' || state.currentPlayer !== HUMAN_PLAYER) return;
+  if (state.phase === 'ended') return;
+
+  const dice = rollDiceValue();
+  processDiceRoll(dice);
+});
+
+canvas.addEventListener('click', (e) => {
+  if (state.phase !== 'choosing' || state.currentPlayer !== HUMAN_PLAYER) return;
+
+  const rect = canvas.getBoundingClientRect();
+  const scaleX = SIZE / rect.width;
+  const scaleY = SIZE / rect.height;
+  const mx = (e.clientX - rect.left) * scaleX;
+  const my = (e.clientY - rect.top) * scaleY;
+
+  // 找到被点击的可行动飞机
+  let clicked = null;
+  let minDist = Infinity;
+
+  for (const action of state.availableActions) {
+    const pos = getPlaneGridPos(state.currentPlayer, action.planeIndex);
+    if (!pos) continue;
+    let [px, py] = toPixel(pos[0], pos[1]);
+    const off = getPlaneOffset(state.currentPlayer, action.planeIndex);
+    px += off[0]; py += off[1];
+
+    const dist = Math.sqrt((mx - px) ** 2 + (my - py) ** 2);
+    if (dist < 30 && dist < minDist) {
+      minDist = dist;
+      clicked = action;
+    }
+  }
+
+  if (clicked) {
+    executeAction(clicked);
+    afterAction();
+  }
+});
+
+newBtn.addEventListener('click', () => {
+  initState();
+  diceDisplay.textContent = '🎲';
+  diceDisplay.style.color = '#333';
+  messageEl.textContent = '点击「掷骰子」开始游戏';
+});
+
+// ===========================
+// 启动
+// ===========================
+initState();
+gameLoop();
+</script>
+</body>
+</html>
